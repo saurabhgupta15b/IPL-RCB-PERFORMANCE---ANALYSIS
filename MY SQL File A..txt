@@ -1,0 +1,689 @@
+Objective 1-List the different dtypes of columns in table “ball_by_ball” (using information schema)
+SELECT 
+    COLUMN_NAME, 
+    DATA_TYPE
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_NAME = 'ball_by_ball';
+
+Objective 2-What is the total number of runs scored in 1st season by RCB (bonus: also include the extra runs using the extra runs table)
+SELECT 
+    SUM(COALESCE(b.Runs_Scored,0)) 
+  + SUM(COALESCE(e.Extra_Runs,0)) AS total_runs
+FROM Ball_by_Ball b
+JOIN Matches m 
+    ON b.Match_Id = m.Match_Id
+LEFT JOIN Extra_Runs e 
+    ON e.Match_Id = b.Match_Id 
+   AND e.Over_Id = b.Over_Id 
+   AND e.Ball_Id = b.Ball_Id 
+   AND e.Innings_No = b.Innings_No
+WHERE m.Season_Id = 6
+AND b.Team_Batting = 2;
+
+Objective 3-How many players were more than the age of 25 during season 2014?
+SELECT COUNT(*) AS players_above_25
+FROM Player
+WHERE (2014 - YEAR(DOB)) > 25;
+
+Objective 4-How many matches did RCB win in 2013? 
+SELECT COUNT(*) AS wins
+FROM Matches
+WHERE Season_Id = 6
+AND Match_Winner = 2;
+
+Objective 5-List the top 10 players according to their strike rate in the last 4 seasons
+WITH last_4_seasons AS (
+    SELECT DISTINCT Season_Id
+    FROM Matches
+    ORDER BY Season_Id DESC
+    LIMIT 4
+)
+
+SELECT 
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS total_runs,
+    COUNT(*) AS balls_faced,
+    ROUND(SUM(b.Runs_Scored) * 100.0 / COUNT(*), 2) AS strike_rate
+FROM Ball_by_Ball b
+JOIN Matches m ON b.Match_Id = m.Match_Id
+JOIN Player p ON b.Striker = p.Player_Id
+WHERE m.Season_Id IN (SELECT Season_Id FROM last_4_seasons)
+GROUP BY p.Player_Name
+HAVING COUNT(*) >= 30   -- important filter
+ORDER BY strike_rate DESC
+LIMIT 10;
+
+Objective 6-What are the average runs scored by each batsman considering all the seasons?
+SELECT 
+    p.Player_Name,
+    AVG(b.Runs_Scored) AS avg_runs_per_ball
+FROM Ball_by_Ball b
+JOIN Player p 
+    ON b.Striker = p.Player_Id
+GROUP BY p.Player_Name
+ORDER BY avg_runs_per_ball DESC;
+
+Objective 7-What are the average wickets taken by each bowler considering all the seasons?
+WITH bowler_innings AS (
+    SELECT 
+        wt.Match_Id,
+        wt.Innings_No,
+        b.Bowler,
+        COUNT(*) AS wickets
+    FROM Wicket_Taken wt
+    JOIN Ball_by_Ball b
+      ON wt.Match_Id = b.Match_Id
+     AND wt.Over_Id = b.Over_Id
+     AND wt.Ball_Id = b.Ball_Id
+     AND wt.Innings_No = b.Innings_No
+    GROUP BY wt.Match_Id, wt.Innings_No, b.Bowler
+)
+
+SELECT 
+    p.Player_Name,
+    ROUND(AVG(bi.wickets), 2) AS avg_wickets
+FROM bowler_innings bi
+JOIN Player p ON bi.Bowler = p.Player_Id
+GROUP BY p.Player_Name
+ORDER BY avg_wickets DESC;
+
+Objective 8-List all the players who have average runs scored greater than the overall average and who have taken wickets greater than the overall average
+WITH player_innings AS (
+    SELECT 
+        b.Match_Id,
+        b.Innings_No,
+        b.Striker AS Player_Id,
+        SUM(b.Runs_Scored) AS runs_in_innings
+    FROM Ball_by_Ball b
+    GROUP BY b.Match_Id, b.Innings_No, b.Striker
+),
+
+batting_avg AS (
+    SELECT 
+        Player_Id,
+        AVG(runs_in_innings) AS avg_runs
+    FROM player_innings
+    GROUP BY Player_Id
+),
+
+bowler_innings AS (
+    SELECT 
+        wt.Match_Id,
+        wt.Innings_No,
+        b.Bowler AS Player_Id,
+        COUNT(*) AS wickets_in_innings
+    FROM Wicket_Taken wt
+    JOIN Ball_by_Ball b
+      ON wt.Match_Id = b.Match_Id
+     AND wt.Over_Id = b.Over_Id
+     AND wt.Ball_Id = b.Ball_Id
+     AND wt.Innings_No = b.Innings_No
+    GROUP BY wt.Match_Id, wt.Innings_No, b.Bowler
+),
+
+bowling_avg AS (
+    SELECT 
+        Player_Id,
+        AVG(wickets_in_innings) AS avg_wickets
+    FROM bowler_innings
+    GROUP BY Player_Id
+),
+
+overall_avg AS (
+    SELECT 
+        (SELECT AVG(avg_runs) FROM batting_avg) AS overall_batting_avg,
+        (SELECT AVG(avg_wickets) FROM bowling_avg) AS overall_bowling_avg
+)
+
+SELECT 
+    p.Player_Name,
+    b.avg_runs,
+    bw.avg_wickets
+FROM batting_avg b
+JOIN bowling_avg bw 
+    ON b.Player_Id = bw.Player_Id
+JOIN Player p 
+    ON p.Player_Id = b.Player_Id
+CROSS JOIN overall_avg oa
+WHERE b.avg_runs > oa.overall_batting_avg
+AND bw.avg_wickets > oa.overall_bowling_avg
+ORDER BY b.avg_runs DESC;
+
+Objective 9-Create a table rcb_record table that shows the wins and losses of RCB in an individual venue.
+SELECT 
+    v.Venue_Name,
+    
+    SUM(CASE WHEN m.Match_Winner = 2 THEN 1 ELSE 0 END) AS wins,
+    
+    SUM(CASE 
+            WHEN m.Match_Winner IS NOT NULL 
+             AND m.Match_Winner != 2 
+        THEN 1 ELSE 0 
+    END) AS losses
+
+FROM Matches m
+JOIN Venue v ON m.Venue_Id = v.Venue_Id
+WHERE m.Team_1 = 2 OR m.Team_2 = 2
+GROUP BY v.Venue_Name;
+
+Objective 10-What is the impact of bowling style on wickets taken?
+SELECT 
+    p.Bowling_Skill,
+    COUNT(*) AS total_wickets
+FROM Wicket_Taken wt
+JOIN Ball_by_Ball b
+  ON wt.Match_Id = b.Match_Id
+ AND wt.Over_Id = b.Over_Id
+ AND wt.Ball_Id = b.Ball_Id
+ AND wt.Innings_No = b.Innings_No
+JOIN Player p 
+  ON b.Bowler = p.Player_Id
+GROUP BY p.Bowling_Skill
+ORDER BY total_wickets DESC;
+
+Objective 11-Write the SQL query to provide a status of whether the performance of the team is better than the previous years performance on the basis of the number of runs scored by the team in the season and the number of wickets taken 
+
+WITH season_runs AS (
+    SELECT 
+        m.Season_Id,
+        SUM(b.Runs_Scored) AS total_runs
+    FROM Ball_by_Ball b
+    JOIN Matches m 
+        ON b.Match_Id = m.Match_Id
+    GROUP BY m.Season_Id
+),
+
+season_wickets AS (
+    SELECT 
+        m.Season_Id,
+        COUNT(*) AS total_wickets
+    FROM Wicket_Taken wt
+    JOIN Matches m 
+        ON wt.Match_Id = m.Match_Id
+    GROUP BY m.Season_Id
+),
+
+season_stats AS (
+    SELECT 
+        r.Season_Id,
+        r.total_runs,
+        w.total_wickets
+    FROM season_runs r
+    JOIN season_wickets w 
+        ON r.Season_Id = w.Season_Id
+),
+
+final_comparison AS (
+    SELECT 
+        Season_Id,
+        total_runs,
+        total_wickets,
+        LAG(total_runs) OVER (ORDER BY Season_Id) AS prev_runs,
+        LAG(total_wickets) OVER (ORDER BY Season_Id) AS prev_wickets
+    FROM season_stats
+)
+
+SELECT 
+    Season_Id,
+    total_runs,
+    total_wickets,
+    CASE 
+        WHEN total_runs > prev_runs 
+         AND total_wickets > prev_wickets THEN 'Better'
+        WHEN total_runs < prev_runs 
+         AND total_wickets < prev_wickets THEN 'Worse'
+        ELSE 'Mixed'
+    END AS performance_status
+FROM final_comparison
+ORDER BY Season_Id;
+
+Objective 13-Using SQL, write a query to find out the average wickets taken by each bowler in each venue. Also, rank the gender according to the average value.
+WITH bowler_venue AS (
+    SELECT 
+        v.Venue_Name,
+        b.Bowler,
+        COUNT(*) AS total_wickets,
+        COUNT(DISTINCT b.Match_Id) AS matches_played
+    FROM Wicket_Taken wt
+    JOIN Ball_by_Ball b
+      ON wt.Match_Id = b.Match_Id
+     AND wt.Over_Id = b.Over_Id
+     AND wt.Ball_Id = b.Ball_Id
+     AND wt.Innings_No = b.Innings_No
+    JOIN Matches m ON m.Match_Id = b.Match_Id
+    JOIN Venue v ON m.Venue_Id = v.Venue_Id
+    GROUP BY v.Venue_Name, b.Bowler
+)
+
+SELECT 
+    Venue_Name,
+    p.Player_Name,
+    ROUND(total_wickets * 1.0 / matches_played, 2) AS avg_wickets
+FROM bowler_venue bv
+JOIN Player p ON bv.Bowler = p.Player_Id
+ORDER BY Venue_Name, avg_wickets DESC;
+
+SELECT 
+    p.Bowling_Skill,
+    ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT b.Bowler), 2) AS avg_wickets,
+    RANK() OVER (ORDER BY COUNT(*) DESC) AS rank_position
+FROM Wicket_Taken wt
+JOIN Ball_by_Ball b
+  ON wt.Match_Id = b.Match_Id
+ AND wt.Over_Id = b.Over_Id
+ AND wt.Ball_Id = b.Ball_Id
+ AND wt.Innings_No = b.Innings_No
+JOIN Player p ON b.Bowler = p.Player_Id
+GROUP BY p.Bowling_Skill;
+
+Objective 14-Which of the given players have consistently performed well in past seasons? (will you use any visualization to solve the problem)
+1. Season-wise Performance
+SELECT 
+    m.Season_Id,
+    b.Striker AS player_id,
+    SUM(b.Runs_Scored) AS total_runs
+FROM Ball_by_Ball b
+JOIN Matches m 
+    ON b.Match_Id = m.Match_Id
+GROUP BY m.Season_Id, b.Striker;
+
+2. Measure Consistency
+SELECT 
+    p.Player_Name,
+    AVG(sp.total_runs) AS avg_runs,
+    STDDEV(sp.total_runs) AS consistency_score
+FROM (
+    SELECT 
+        m.Season_Id,
+        b.Striker,
+        SUM(b.Runs_Scored) AS total_runs
+    FROM Ball_by_Ball b
+    JOIN Matches m 
+        ON b.Match_Id = m.Match_Id
+    GROUP BY m.Season_Id, b.Striker
+) sp
+JOIN Player p 
+    ON sp.Striker = p.Player_Id
+GROUP BY p.Player_Name
+HAVING AVG(sp.total_runs) > 200
+ORDER BY consistency_score ASC;
+
+Objective 15-Are there players whose performance is more suited to specific venues or conditions? (how would you present this using charts?) 
+SELECT 
+    v.Venue_Name,
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS total_runs,
+    COUNT(*) AS balls,
+    ROUND(SUM(b.Runs_Scored)*100.0/COUNT(*),2) AS strike_rate
+FROM Ball_by_Ball b
+JOIN Matches m ON b.Match_Id = m.Match_Id
+JOIN Venue v ON m.Venue_Id = v.Venue_Id
+JOIN Player p ON b.Striker = p.Player_Id
+GROUP BY v.Venue_Name, p.Player_Name
+HAVING COUNT(*) >= 30
+ORDER BY v.Venue_Name, strike_rate DESC;
+
+Subjective 1-How does the toss decision affect the result of the match? (which visualizations could be used to present your answer better) And is the impact limited to only specific venues?
+1.	Toss Decision Impact
+SELECT 
+		Toss_Decide,
+		COUNT(*) AS total_matches,
+		SUM(CASE 
+				WHEN Toss_Winner = Match_Winner THEN 1 
+				ELSE 0 
+			END) AS wins_after_toss,
+		ROUND(
+			SUM(CASE WHEN Toss_Winner = Match_Winner THEN 1 ELSE 0 END) * 100.0 
+			/ COUNT(*), 2
+		) AS win_percentage
+	FROM Matches
+	GROUP BY Toss_Decide;
+
+2.	Venue-wise Toss Impact
+SELECT 
+    v.Venue_Name,
+    m.Toss_Decide,
+    
+    ROUND(
+        SUM(CASE WHEN m.Toss_Winner = m.Match_Winner THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches m
+JOIN Venue v 
+    ON m.Venue_Id = v.Venue_Id
+GROUP BY v.Venue_Name, m.Toss_Decide
+ORDER BY v.Venue_Name;
+
+Subjective 2-Suggest some of the players who would be best fit for the team.
+SELECT 
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS total_runs,
+    COUNT(wt.Player_Out) AS total_wickets,
+    ROUND(SUM(b.Runs_Scored) * 100.0 / COUNT(*), 2) AS strike_rate
+FROM Player p
+LEFT JOIN Ball_by_Ball b 
+    ON p.Player_Id = b.Striker
+LEFT JOIN Wicket_Taken wt 
+    ON wt.Player_Out = p.Player_Id
+GROUP BY p.Player_Name
+HAVING SUM(b.Runs_Scored) > 500
+ORDER BY total_runs DESC, strike_rate DESC;
+
+Subjective 3-What are some of the parameters that should be focused on while selecting the players?
+1. Batting Performance
+SELECT 
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS runs,
+    COUNT(*) AS balls_faced,
+    ROUND(SUM(b.Runs_Scored)*100.0/COUNT(*),2) AS strike_rate
+FROM Ball_by_Ball b
+JOIN Player p ON b.Striker = p.Player_Id
+GROUP BY p.Player_Name
+HAVING COUNT(*) >= 50
+ORDER BY strike_rate DESC;
+
+2. Bowling Performance
+SELECT 
+    m.Season_Id,
+    COUNT(*) AS total_wickets
+FROM Wicket_Taken wt
+JOIN Ball_by_Ball b
+  ON wt.Match_Id = b.Match_Id
+ AND wt.Over_Id = b.Over_Id
+ AND wt.Ball_Id = b.Ball_Id
+ AND wt.Innings_No = b.Innings_No
+JOIN Matches m ON m.Match_Id = b.Match_Id
+WHERE b.Team_Bowling = 2
+GROUP BY m.Season_Id;
+
+3.All-Round Ability
+WITH batting AS (
+    SELECT 
+        Striker AS player_id,
+        SUM(Runs_Scored) AS runs
+    FROM Ball_by_Ball
+    GROUP BY Striker
+),
+
+bowling AS (
+    SELECT 
+        b.Bowler AS player_id,
+        COUNT(*) AS wickets
+    FROM Wicket_Taken wt
+    JOIN Ball_by_Ball b
+      ON wt.Match_Id = b.Match_Id
+     AND wt.Over_Id = b.Over_Id
+     AND wt.Ball_Id = b.Ball_Id
+     AND wt.Innings_No = b.Innings_No
+    GROUP BY b.Bowler
+)
+
+SELECT 
+    p.Player_Name,
+    bt.runs,
+    bw.wickets
+FROM batting bt
+JOIN bowling bw 
+ON bt.player_id = bw.player_id
+JOIN Player p 
+ON p.Player_Id = bt.player_id
+ORDER BY bt.runs DESC, bw.wickets DESC;
+
+4. Consistency
+SELECT 
+    p.Player_Name,
+    AVG(season_runs) AS avg_runs,
+    STDDEV(season_runs) AS consistency
+FROM (
+    SELECT 
+        m.Season_Id,
+        b.Striker,
+        SUM(b.Runs_Scored) AS season_runs
+    FROM Ball_by_Ball b
+    JOIN Matches m ON b.Match_Id = m.Match_Id
+    GROUP BY m.Season_Id, b.Striker
+) t
+JOIN Player p ON t.Striker = p.Player_Id
+GROUP BY p.Player_Name
+ORDER BY consistency ASC;
+
+5.Venue & Condition Adaptability
+SELECT 
+    v.Venue_Name,
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS total_runs
+FROM Ball_by_Ball b
+JOIN Matches m ON b.Match_Id = m.Match_Id
+JOIN Venue v ON m.Venue_Id = v.Venue_Id
+JOIN Player p ON b.Striker = p.Player_Id
+GROUP BY v.Venue_Name, p.Player_Name
+ORDER BY total_runs DESC;
+
+6. Match Impact
+SELECT 
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS runs_in_wins
+FROM Ball_by_Ball b
+JOIN Matches m 
+ON b.Match_Id = m.Match_Id
+JOIN Player p 
+ON b.Striker = p.Player_Id
+WHERE b.Team_Batting = m.Match_Winner
+GROUP BY p.Player_Name
+ORDER BY runs_in_wins DESC; 
+ 
+Subjective 4-Which players offer versatility in their skills and can contribute effectively with both bat and ball? (can you visualize the data for the same)
+SELECT 
+    p.Player_Name,
+    SUM(b.Runs_Scored) AS total_runs,
+    COUNT(wt.Player_Out) AS total_wickets,
+    ROUND(SUM(b.Runs_Scored) * 100.0 / COUNT(b.Ball_Id), 2) AS strike_rate
+FROM Player p
+LEFT JOIN Ball_by_Ball b 
+    ON p.Player_Id = b.Striker
+LEFT JOIN Wicket_Taken wt 
+    ON wt.Player_Out = p.Player_Id
+GROUP BY p.Player_Name
+HAVING 
+    SUM(b.Runs_Scored) >= 300 
+    AND COUNT(wt.Player_Out) >= 10
+ORDER BY total_runs DESC, total_wickets DESC;
+
+Subjective 5- Are there players whose presence positively influences the morale and performance of the team? (justify your answer using visualization)
+SELECT 
+    p.Player_Name,
+    COUNT(*) AS matches_played,
+    SUM(CASE 
+            WHEN m.Match_Winner = pm.Team_Id THEN 1 
+            ELSE 0 
+        END) AS wins_with_player,
+    ROUND(
+        SUM(CASE WHEN m.Match_Winner = pm.Team_Id THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+
+FROM Player_Match pm
+JOIN Matches m 
+    ON pm.Match_Id = m.Match_Id
+JOIN Player p 
+    ON pm.Player_Id = p.Player_Id
+GROUP BY p.Player_Name
+HAVING COUNT(*) >= 10
+ORDER BY win_percentage DESC;
+
+Subjective 7- What do you think could be the factors contributing to the high-scoring matches and the impact on viewership and team strategies
+1. Batting Strength
+use ipl;
+SELECT 
+    Team_Batting,
+    AVG(team_runs) AS avg_team_runs
+FROM (
+    SELECT 
+        Match_Id,
+        Team_Batting,
+        SUM(Runs_Scored) AS team_runs
+    FROM Ball_by_Ball
+    GROUP BY Match_Id, Team_Batting
+) t
+GROUP BY Team_Batting
+ORDER BY avg_team_runs DESC;
+
+2. Weak / Ineffective Bowling
+SELECT 
+    b.Team_Bowling,
+    COUNT(*) AS wickets_taken
+FROM Wicket_Taken wt
+JOIN Ball_by_Ball b
+  ON wt.Match_Id = b.Match_Id
+ AND wt.Over_Id = b.Over_Id
+ AND wt.Ball_Id = b.Ball_Id
+ AND wt.Innings_No = b.Innings_No
+GROUP BY b.Team_Bowling
+ORDER BY wickets_taken ASC;
+
+3. Pitch & Venue Conditions
+SELECT 
+    v.Venue_Name,
+    AVG(team_runs) AS avg_runs
+FROM (
+    SELECT 
+        m.Match_Id,
+        m.Venue_Id,
+        b.Team_Batting,
+        SUM(b.Runs_Scored) AS team_runs
+    FROM Ball_by_Ball b
+    JOIN Matches m ON b.Match_Id = m.Match_Id
+    GROUP BY m.Match_Id, m.Venue_Id, b.Team_Batting
+) t
+JOIN Venue v ON t.Venue_Id = v.Venue_Id
+GROUP BY v.Venue_Name
+ORDER BY avg_runs DESC;
+
+Subjective 8-Analyze the impact of home-ground advantage on team performance and identify strategies to maximize this advantage for RCB.
+1.	Home vs Away Performance
+SELECT 
+    CASE 
+        WHEN v.Venue_Name = 'M Chinnaswamy Stadium' THEN 'Home'
+        ELSE 'Away'
+    END AS match_type,
+    COUNT(*) AS matches,
+    SUM(CASE 
+            WHEN m.Match_Winner = 2 THEN 1 
+            ELSE 0 
+        END) AS wins,
+    ROUND(
+        SUM(CASE WHEN m.Match_Winner = 2 THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches m
+JOIN Venue v 
+    ON m.Venue_Id = v.Venue_Id
+WHERE m.Team_1 = 2 OR m.Team_2 = 2
+GROUP BY match_type;
+
+2.	Venue-wise Performance
+SELECT 
+    v.Venue_Name,
+    COUNT(*) AS matches,
+    SUM(CASE 
+            WHEN m.Match_Winner = 2 THEN 1 
+            ELSE 0 
+        END) AS wins,
+    ROUND(
+        SUM(CASE WHEN m.Match_Winner = 2 THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches m
+JOIN Venue v 
+    ON m.Venue_Id = v.Venue_Id
+WHERE m.Team_1 = 2 OR m.Team_2 = 2
+GROUP BY v.Venue_Name
+ORDER BY win_percentage DESC;
+
+Subjective 9-Come up with a visual and analytical analysis of the RCB's past season's performance and potential reasons for them not winning a trophy.
+1. Season-wise Performance
+use ipl;
+SELECT 
+    m.Season_Id,
+    COUNT(*) AS matches,
+    SUM(CASE 
+            WHEN m.Match_Winner = 2 THEN 1 
+            ELSE 0 
+        END) AS wins,
+    ROUND(
+        SUM(CASE WHEN m.Match_Winner = 2 THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches m
+WHERE m.Team_1 = 2 OR m.Team_2 = 2
+GROUP BY m.Season_Id
+ORDER BY m.Season_Id;
+
+2. Batting Strength
+SELECT 
+    m.Season_Id,
+    SUM(b.Runs_Scored) AS total_runs
+FROM Ball_by_Ball b
+JOIN Matches m ON b.Match_Id = m.Match_Id
+WHERE b.Team_Batting = 2
+GROUP BY m.Season_Id;
+
+3. Bowling Strength
+SELECT 
+    m.Season_Id,
+    COUNT(*) AS total_wickets
+FROM Wicket_Taken wt
+JOIN Ball_by_Ball b
+  ON wt.Match_Id = b.Match_Id
+ AND wt.Over_Id = b.Over_Id
+ AND wt.Ball_Id = b.Ball_Id
+ AND wt.Innings_No = b.Innings_No
+JOIN Matches m ON m.Match_Id = b.Match_Id
+WHERE b.Team_Bowling = 2
+GROUP BY m.Season_Id;
+
+Subjective 10-How would you approach this problem, if the objective and subjective questions were not given?
+1. Toss Decision Impact
+SELECT 
+    Toss_Decide,
+    COUNT(*) AS total_matches,
+    SUM(CASE 
+            WHEN Toss_Winner = Match_Winner THEN 1 
+            ELSE 0 
+        END) AS wins_after_toss,
+    ROUND(
+        SUM(CASE WHEN Toss_Winner = Match_Winner THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches
+GROUP BY Toss_Decide;
+
+2. Venue-wise Toss Impact
+SELECT 
+    v.Venue_Name,
+    m.Toss_Decide,
+    ROUND(
+        SUM(CASE WHEN m.Toss_Winner = m.Match_Winner THEN 1 ELSE 0 END) * 100.0 
+        / COUNT(*), 2
+    ) AS win_percentage
+FROM Matches m
+JOIN Venue v 
+    ON m.Venue_Id = v.Venue_Id
+GROUP BY v.Venue_Name, m.Toss_Decide
+ORDER BY v.Venue_Name;
+
+Subjective 11-In the "Match" table, some entries in the "Opponent_Team" column are incorrectly spelled as "Delhi_Capitals" instead of "Delhi_Daredevils". Write an SQL query to replace all occurrences of "Delhi_Capitals" with "Delhi_Daredevils".
+1. Identify record	
+SELECT *
+FROM Team
+WHERE Team_Name = 'Delhi_Capitals';	
+
+2. Update using KEY column
+UPDATE Team
+SET Team_Name = 'Delhi_Daredevils'
+WHERE Team_Id = 3;						
+			
+
+
+
+
